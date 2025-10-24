@@ -1,10 +1,6 @@
 package codechicken.multipart.handler
 
-import codechicken.lib.packet.PacketCustom.{
-  IHandshakeHandler,
-  IClientPacketHandler,
-  IServerPacketHandler
-}
+import codechicken.lib.packet.PacketCustom.{IClientPacketHandler, IHandshakeHandler, IServerPacketHandler}
 import codechicken.lib.packet.PacketCustom
 import net.minecraft.client.Minecraft
 import codechicken.multipart.MultiPartRegistry
@@ -12,22 +8,27 @@ import net.minecraft.entity.player.EntityPlayerMP
 import codechicken.multipart.ControlKeyModifer
 import net.minecraft.world.World
 import net.minecraft.world.chunk.Chunk
+
 import java.util.{Map => JMap}
 import java.util.Iterator
 import net.minecraft.tileentity.TileEntity
 import codechicken.multipart.TileMultipart
 import net.minecraft.entity.player.EntityPlayer
-import scala.collection.mutable.{Map, Set, HashMap, MultiMap}
+
+import scala.collection.mutable.{HashMap, Map, MultiMap, Set}
 import codechicken.lib.vec.BlockCoord
 import codechicken.lib.data.MCDataOutputWrapper
+
 import java.io.DataOutputStream
 import java.io.ByteArrayOutputStream
 import net.minecraft.world.ChunkCoordIntPair
 import MultipartProxy._
+import codechicken.ClientWorldMappingRegistry
 import codechicken.multipart.PacketScheduler
+
 import java.util.LinkedList
 import scala.collection.JavaConversions._
-import net.minecraft.network.play.{INetHandlerPlayServer, INetHandlerPlayClient}
+import net.minecraft.network.play.{INetHandlerPlayClient, INetHandlerPlayServer}
 import net.minecraft.network.play.server.S40PacketDisconnect
 import net.minecraft.util.{ChatComponentText, ChatComponentTranslation}
 import net.minecraft.network.NetHandlerPlayServer
@@ -44,10 +45,11 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
       netHandler: INetHandlerPlayClient
   ) {
     try {
+      val dimensionId = packet.getDimensionOverride
       packet.getType match {
         case 1 => handlePartRegistration(packet, netHandler)
-        case 2 => handleCompressedTileDesc(packet, mc.theWorld)
-        case 3 => handleCompressedTileData(packet, mc.theWorld)
+        case 2 => handleCompressedTileDesc(packet, ClientWorldMappingRegistry.getClientWorldForId(dimensionId))
+        case 3 => handleCompressedTileData(packet, ClientWorldMappingRegistry.getClientWorldForId(dimensionId))
       }
     } catch {
       case e: RuntimeException
@@ -171,6 +173,7 @@ object MultipartSPH
         case Some(m) if !m.isEmpty =>
           val chunks = chunkWatchers(p.getEntityId)
           val packet = new PacketCustom(channel, 3).compress()
+          packet.setDimensionOverride(p.worldObj.provider.dimensionId)
           var send = false
           for (
             (pos, stream) <- m
@@ -198,7 +201,10 @@ object MultipartSPH
             .values
             .iterator
         )
-        if (pkt != null) pkt.sendToPlayer(p)
+        if (pkt != null) {
+          pkt.setDimensionOverride(p.worldObj.provider.dimensionId)
+          pkt.sendToPlayer(p)
+        }
         chunkWatchers.addBinding(p.getEntityId, c)
       }
     }
