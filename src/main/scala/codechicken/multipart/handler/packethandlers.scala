@@ -187,10 +187,10 @@ object MultipartSPH
             packet.writeInt(Int.MaxValue) // terminator
             packet.sendToPlayer(p)
           }
+          m.clear()
         case _ =>
       }
     }
-    updateMap.foreach(_._2.clear())
     for (p <- players if newWatchers.containsKey(p.getEntityId)) {
       for (c <- newWatchers(p.getEntityId)) {
         val chunk = p.worldObj.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
@@ -207,8 +207,8 @@ object MultipartSPH
         }
         chunkWatchers.addBinding(p.getEntityId, c)
       }
+      newWatchers.remove(p.getEntityId)
     }
-    newWatchers.clear()
   }
 
   def onChunkWatch(p: EntityPlayer, c: ChunkCoordIntPair) {
