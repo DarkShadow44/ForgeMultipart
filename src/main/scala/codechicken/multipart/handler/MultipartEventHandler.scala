@@ -1,15 +1,12 @@
 package codechicken.multipart.handler
 
-import codechicken.multipart.{
-  TileCache,
-  TileMultipart,
-  MultiPartRegistry,
-  BlockMultipart
-}
+import codechicken.multipart.{BlockMultipart, MultiPartRegistry, TileCache, TileMultipart}
 import cpw.mods.fml.common.eventhandler.{EventPriority, SubscribeEvent}
 import net.minecraft.server.MinecraftServer
 import codechicken.lib.packet.PacketCustom
+import com.cardinalstar.cubicchunks.api.event.CubeEvent
 import net.minecraftforge.event.world._
+
 import java.util.EnumSet
 import scala.collection.JavaConverters._
 import java.util.List
@@ -20,11 +17,21 @@ import net.minecraftforge.client.event.DrawBlockHighlightEvent
 import net.minecraft.util.MovingObjectPosition
 import net.minecraft.util.MovingObjectPosition.MovingObjectType
 import cpw.mods.fml.common.gameevent.TickEvent
+import net.minecraft.tileentity.TileEntity
+import net.minecraft.world.ChunkPosition
 
 object MultipartEventHandler {
   @SubscribeEvent(priority = EventPriority.HIGHEST)
   def tileEntityLoad(event: ChunkDataEvent.Load) {
-    MultipartSaveLoad.loadTiles(event.getChunk)
+    val tiles = event.getChunk.chunkTileEntityMap
+      .asInstanceOf[java.util.Map[ChunkPosition, TileEntity]]
+    MultipartSaveLoad.loadTiles(event.world, tiles)
+  }
+
+  @SubscribeEvent(priority = EventPriority.HIGHEST)
+  def tileEntityLoad2(event: CubeEvent.Load) {
+    val tiles = event.cube.cubeTileEntityMap
+    MultipartSaveLoad.loadTiles(event.world, tiles)
   }
 
   @SubscribeEvent

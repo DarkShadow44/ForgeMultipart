@@ -58,10 +58,9 @@ object MultipartSaveLoad {
     field.get(null).asInstanceOf[Map[Class[_ <: TileEntity], String]]
   }
 
-  def loadTiles(chunk: Chunk) {
-    loadingWorld = chunk.worldObj
-    val iterator = chunk.chunkTileEntityMap
-      .asInstanceOf[Map[ChunkPosition, TileEntity]]
+  def loadTiles(world: World, tiles: Map[ChunkPosition, TileEntity]) {
+    loadingWorld = world
+    val iterator = tiles
       .entrySet
       .iterator
     while (iterator.hasNext) {
