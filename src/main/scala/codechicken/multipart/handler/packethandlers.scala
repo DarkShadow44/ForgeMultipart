@@ -261,23 +261,27 @@ object MultipartSPH
       updateMap.get(world).foreach(_.clear())
 
     for (p <- players) {
-      val key = watcherKey(p, p.worldObj)
-      if (newWatchers.containsKey(key)) {
-        for (c <- newWatchers(key)) {
-          val chunk = p.worldObj.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
-          val pkt = getDescPacket(
-            chunk,
-            chunk.chunkTileEntityMap
-              .asInstanceOf[JMap[_, TileEntity]]
-              .values
-              .iterator
-          )
-          if (pkt != null) {
-            pkt.sendToPlayer(p)
+      // Watches are recorded against the world the chunk belongs to, so a player picks up new watches in every world
+      // sharing its host dimension, not only the one it stands in.
+      for (world <- WorldContextRegistry.getWorlds(p.worldObj)) {
+        val key = watcherKey(p, world)
+        if (newWatchers.containsKey(key)) {
+          for (c <- newWatchers(key)) {
+            val chunk = world.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
+            val pkt = getDescPacket(
+              chunk,
+              chunk.chunkTileEntityMap
+                .asInstanceOf[JMap[_, TileEntity]]
+                .values
+                .iterator
+            )
+            if (pkt != null) {
+              pkt.sendToPlayer(p)
+            }
+            chunkWatchers.addBinding(key, c)
           }
-          chunkWatchers.addBinding(key, c)
+          newWatchers.remove(key)
         }
-        newWatchers.remove(key)
       }
     }
   }
