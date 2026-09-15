@@ -23,7 +23,8 @@ import java.io.DataOutputStream
 import java.io.ByteArrayOutputStream
 import net.minecraft.world.ChunkCoordIntPair
 import MultipartProxy._
-import codechicken.ClientWorldMappingRegistry
+import com.gtnewhorizon.gtnhlib.api.world.WorldContextRegistry
+import com.gtnewhorizon.gtnhlib.api.world.WorldContextRegistry.WorldAddress
 import codechicken.multipart.PacketScheduler
 
 import java.util.LinkedList
@@ -36,7 +37,46 @@ import net.minecraft.network.NetHandlerPlayServer
 class MultipartPH {
   val channel = MultipartMod
   val registryChannel = "ForgeMultipart"
+
+  /** Names the world a whole packet applies to: host dimension in the packet header, then a reference to the world
+    * within it.
+    */
+  def writeWorld(packet: PacketCustom, world: World): PacketCustom = {
+    packet.setDimensionOverride(WorldContextRegistry.addressOf(world).hostDimensionId)
+    writeWorldRef(packet, world)
+  }
+
+  /** Names one world inside the host dimension already in the packet header. Written per entry where a single packet
+    * can span several worlds, and only costs the namespace key when the world is not the host itself.
+    */
+  def writeWorldRef(packet: PacketCustom, world: World): PacketCustom = {
+    val address = WorldContextRegistry.addressOf(world)
+    packet.writeInt(address.subId)
+    if (!address.isRoot)
+      packet.writeInt(address.namespaceKey)
+    packet
+  }
+
+  /** Reads what writeWorldRef wrote, completed by the host dimension from the packet header. */
+  def readWorldAddress(packet: PacketCustom): WorldAddress = readWorldAddress(packet, packet.readInt)
+
+  def readWorldAddress(packet: PacketCustom, subId: Int): WorldAddress = {
+    val namespaceKey =
+      if (subId != WorldContextRegistry.ROOT_SUB_ID) packet.readInt
+      else WorldContextRegistry.ROOT_NAMESPACE_KEY
+    new WorldAddress(packet.getDimensionOverride, namespaceKey, subId)
+  }
+
+  /** Chunk watches are per world, not per player: a player watching a virtual world is a different watcher from the
+    * same player watching its host.
+    */
+  def watcherKey(p: EntityPlayer, world: World): WatcherKey = {
+    val address = WorldContextRegistry.addressOf(world)
+    WatcherKey(p.getEntityId, address.namespaceKey, address.subId)
+  }
 }
+
+case class WatcherKey(entityId: Int, namespaceKey: Int, subId: Int)
 
 object MultipartCPH extends MultipartPH with IClientPacketHandler {
   def handlePacket(
@@ -45,11 +85,20 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
       netHandler: INetHandlerPlayClient
   ) {
     try {
-      val dimensionId = packet.getDimensionOverride
       packet.getType match {
         case 1 => handlePartRegistration(packet, netHandler)
-        case 2 => handleCompressedTileDesc(packet, ClientWorldMappingRegistry.getClientWorldForId(dimensionId))
-        case 3 => handleCompressedTileData(packet, ClientWorldMappingRegistry.getClientWorldForId(dimensionId))
+        case 2 =>
+          val world = WorldContextRegistry.getClientWorld(readWorldAddress(packet))
+          handleCompressedTileDesc(packet, world)
+        case 3 =>
+          val hostWorld = WorldContextRegistry.getClientWorld(
+            new WorldAddress(
+              packet.getDimensionOverride,
+              WorldContextRegistry.ROOT_NAMESPACE_KEY,
+              WorldContextRegistry.ROOT_SUB_ID
+            )
+          )
+          handleCompressedTileData(packet, hostWorld)
       }
     } catch {
       case e: RuntimeException
@@ -93,16 +142,19 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
       )
   }
 
-  def handleCompressedTileData(packet: PacketCustom, world: World) {
-    var x = packet.readInt
-    while (x != Int.MaxValue) {
-      val pos = new BlockCoord(x, packet.readInt, packet.readInt)
+  /** Entries carry their own world reference, so one packet can cover several worlds sharing a host dimension. */
+  def handleCompressedTileData(packet: PacketCustom, hostWorld: World) {
+    var subId = packet.readInt
+    while (subId != Int.MaxValue) {
+      val world =
+        WorldContextRegistry.getSubWorld(hostWorld, readWorldAddress(packet, subId))
+      val pos = new BlockCoord(packet.readInt, packet.readInt, packet.readInt)
       var i = packet.readUByte
       while (i < 255) {
         TileMultipart.handlePacket(pos, world, i, packet)
         i = packet.readUByte
       }
-      x = packet.readInt
+      subId = packet.readInt
     }
   }
 }
@@ -118,12 +170,12 @@ object MultipartSPH
 
   private val updateMap = Map[World, Map[BlockCoord, MCByteStream]]()
 
-  /** These maps are keyed by entityID so that new player instances with the
-    * same entity id don't conflict world references
+  /** These maps are keyed by watcher rather than by player object, so that new player instances with the same entity
+    * id don't conflict world references, and so that one player watching several worlds keeps them apart.
     */
-  private val chunkWatchers = new HashMap[Int, Set[ChunkCoordIntPair]]
-    with MultiMap[Int, ChunkCoordIntPair]
-  private val newWatchers = Map[Int, LinkedList[ChunkCoordIntPair]]()
+  private val chunkWatchers = new HashMap[WatcherKey, Set[ChunkCoordIntPair]]
+    with MultiMap[WatcherKey, ChunkCoordIntPair]
+  private val newWatchers = Map[WatcherKey, LinkedList[ChunkCoordIntPair]]()
 
   def handlePacket(
       packet: PacketCustom,
@@ -168,59 +220,79 @@ object MultipartSPH
   def onTickEnd(players: Seq[EntityPlayerMP]) {
     PacketScheduler.sendScheduled()
 
-    for (p <- players if chunkWatchers.containsKey(p.getEntityId)) {
-      updateMap.get(p.worldObj) match {
-        case Some(m) if !m.isEmpty =>
-          val chunks = chunkWatchers(p.getEntityId)
-          val packet = new PacketCustom(channel, 3).compress()
-          packet.setDimensionOverride(p.worldObj.provider.dimensionId)
-          var send = false
-          for (
-            (pos, stream) <- m
-            if chunks(new ChunkCoordIntPair(pos.x >> 4, pos.z >> 4))
-          ) {
-            send = true
-            packet.writeByteArray(stream.getBytes)
-            packet.writeByte(255) // terminator
+    // Worlds this call is responsible for. Their updates are cleared once every player here has been served, rather
+    // than inside the player loop, where a second watcher of the same world would miss them.
+    val serviced = Set[World]()
+
+    for (p <- players) {
+      var packet: PacketCustom = null
+      // A player can hold updates in any world sharing its host dimension, not only the one it stands in.
+      for (world <- WorldContextRegistry.getWorlds(p.worldObj)) {
+        val key = watcherKey(p, world)
+        if (chunkWatchers.containsKey(key)) {
+          serviced += world
+          updateMap.get(world) match {
+            case Some(m) if !m.isEmpty =>
+              val chunks = chunkWatchers(key)
+              for (
+                (pos, stream) <- m
+                if chunks(new ChunkCoordIntPair(pos.x >> 4, pos.z >> 4))
+              ) {
+                if (packet == null) {
+                  packet = new PacketCustom(channel, 3).compress()
+                  packet.setDimensionOverride(
+                    WorldContextRegistry.addressOf(p.worldObj).hostDimensionId
+                  )
+                }
+                writeWorldRef(packet, world)
+                packet.writeByteArray(stream.getBytes)
+                packet.writeByte(255) // terminator
+              }
+            case _ =>
           }
-          if (send) {
-            packet.writeInt(Int.MaxValue) // terminator
-            packet.sendToPlayer(p)
-          }
-          m.clear()
-        case _ =>
+        }
+      }
+      if (packet != null) {
+        packet.writeInt(Int.MaxValue) // terminator
+        packet.sendToPlayer(p)
       }
     }
-    for (p <- players if newWatchers.containsKey(p.getEntityId)) {
-      for (c <- newWatchers(p.getEntityId)) {
-        val chunk = p.worldObj.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
-        val pkt = getDescPacket(
-          chunk,
-          chunk.chunkTileEntityMap
-            .asInstanceOf[JMap[_, TileEntity]]
-            .values
-            .iterator
-        )
-        if (pkt != null) {
-          pkt.setDimensionOverride(p.worldObj.provider.dimensionId)
-          pkt.sendToPlayer(p)
+    for (world <- serviced)
+      updateMap.get(world).foreach(_.clear())
+
+    for (p <- players) {
+      val key = watcherKey(p, p.worldObj)
+      if (newWatchers.containsKey(key)) {
+        for (c <- newWatchers(key)) {
+          val chunk = p.worldObj.getChunkFromChunkCoords(c.chunkXPos, c.chunkZPos)
+          val pkt = getDescPacket(
+            chunk,
+            chunk.chunkTileEntityMap
+              .asInstanceOf[JMap[_, TileEntity]]
+              .values
+              .iterator
+          )
+          if (pkt != null) {
+            pkt.sendToPlayer(p)
+          }
+          chunkWatchers.addBinding(key, c)
         }
-        chunkWatchers.addBinding(p.getEntityId, c)
+        newWatchers.remove(key)
       }
-      newWatchers.remove(p.getEntityId)
     }
   }
 
   def onChunkWatch(p: EntityPlayer, c: ChunkCoordIntPair) {
-    newWatchers.getOrElseUpdate(p.getEntityId, new LinkedList).add(c)
+    newWatchers.getOrElseUpdate(watcherKey(p, p.worldObj), new LinkedList).add(c)
   }
 
   def onChunkUnWatch(p: EntityPlayer, c: ChunkCoordIntPair) {
-    newWatchers.get(p.getEntityId) match {
+    val key = watcherKey(p, p.worldObj)
+    newWatchers.get(key) match {
       case Some(chunks) => chunks.remove(c)
       case _            =>
     }
-    chunkWatchers.removeBinding(p.getEntityId, c)
+    chunkWatchers.removeBinding(key, c)
   }
 
   def getDescPacket(chunk: Chunk, it: Iterator[TileEntity]): PacketCustom = {
@@ -238,8 +310,7 @@ object MultipartSPH
       }
     }
     if (num != 0) {
-      return new PacketCustom(channel, 2)
-        .compress()
+      return writeWorld(new PacketCustom(channel, 2).compress(), chunk.worldObj)
         .writeInt(chunk.xPosition)
         .writeInt(chunk.zPosition)
         .writeShort(num)
