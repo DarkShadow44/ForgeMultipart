@@ -66,6 +66,11 @@ class ItemMicroPart extends Item {
       hitY: Float,
       hitZ: Float
   ): Boolean = {
+    codechicken.multipart.handler.WorldDebug.log(
+      "ItemMicroPart.onItemUse at (" + x + "," + y + "," + z + ") side=" + s + " by " +
+        codechicken.multipart.handler.WorldDebug.describe(player) + " world=" +
+        codechicken.multipart.handler.WorldDebug.describe(world)
+    )
     val material = getMaterialID(item)
     val mcrClass = getMicroClass(item.getItemDamage)
     val size = item.getItemDamage & 0xff

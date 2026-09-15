@@ -32,6 +32,11 @@ trait TItemMultiPart extends Item {
       hitY: Float,
       hitZ: Float
   ): Boolean = {
+    codechicken.multipart.handler.WorldDebug.log(
+      "ItemMultiPart.onItemUse at (" + x + "," + y + "," + z + ") side=" + side + " by " +
+        codechicken.multipart.handler.WorldDebug.describe(player) + " world=" +
+        codechicken.multipart.handler.WorldDebug.describe(world)
+    )
     val pos = new BlockCoord(x, y, z)
     val vhit = new Vector3(hitX, hitY, hitZ)
     val d = getHitDepth(vhit, side)

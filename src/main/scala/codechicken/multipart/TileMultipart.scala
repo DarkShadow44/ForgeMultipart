@@ -732,6 +732,10 @@ object TileMultipart {
       part: TMultiPart
   ): TileMultipart = {
     assert(!world.isRemote, "Cannot add multi parts to a client tile.")
+    codechicken.multipart.handler.WorldDebug.log(
+      "TileMultipart.addPart " + part.getClass.getName + " at " + pos + " in " +
+        codechicken.multipart.handler.WorldDebug.describe(world)
+    )
     return MultipartGenerator.addPart(world, pos, part)
   }
 
