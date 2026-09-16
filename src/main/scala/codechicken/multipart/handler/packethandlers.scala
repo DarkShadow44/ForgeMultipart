@@ -38,16 +38,17 @@ class MultipartPH {
   val channel = MultipartMod
   val registryChannel = "ForgeMultipart"
 
-  /** Names the world a whole packet applies to: host dimension in the packet header, then a reference to the world
-    * within it.
+  /** Names the world a whole packet applies to: host dimension in the ForgeMultipart payload, then a reference to the
+    * world within it.
     */
   def writeWorld(packet: PacketCustom, world: World): PacketCustom = {
-    packet.setDimensionOverride(WorldContextRegistry.addressOf(world).hostDimensionId)
+    packet.writeInt(WorldContextRegistry.addressOf(world).hostDimensionId)
     writeWorldRef(packet, world)
   }
 
-  /** Names one world inside the host dimension already in the packet header. Written per entry where a single packet
-    * can span several worlds, and only costs the namespace key when the world is not the host itself.
+  /** Names one world inside the host dimension already written at the start of the ForgeMultipart payload. Written per
+    * entry where a single packet can span several worlds, and only costs the namespace key when the world is not the
+    * host itself.
     */
   def writeWorldRef(packet: PacketCustom, world: World): PacketCustom = {
     val address = WorldContextRegistry.addressOf(world)
@@ -57,14 +58,16 @@ class MultipartPH {
     packet
   }
 
-  /** Reads what writeWorldRef wrote, completed by the host dimension from the packet header. */
-  def readWorldAddress(packet: PacketCustom): WorldAddress = readWorldAddress(packet, packet.readInt)
+  /** Reads what writeWorld wrote: the host dimension followed by a reference to the world within it. */
+  def readWorldAddress(packet: PacketCustom): WorldAddress =
+    readWorldAddress(packet, packet.readInt, packet.readInt)
 
-  def readWorldAddress(packet: PacketCustom, subId: Int): WorldAddress = {
+  /** Reads what writeWorldRef wrote, completed by the host dimension already read for this packet. */
+  def readWorldAddress(packet: PacketCustom, hostDimensionId: Int, subId: Int): WorldAddress = {
     val namespaceKey =
       if (subId != WorldContextRegistry.ROOT_SUB_ID) packet.readInt
       else WorldContextRegistry.ROOT_NAMESPACE_KEY
-    new WorldAddress(packet.getDimensionOverride, namespaceKey, subId)
+    new WorldAddress(hostDimensionId, namespaceKey, subId)
   }
 
   /** Chunk watches are per world, not per player: a player watching a virtual world is a different watcher from the
@@ -86,7 +89,7 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
   ) {
     try {
       WorldDebug.log(
-        "client packet type=" + packet.getType + " dimOverride=" + packet.getDimensionOverride +
+        "client packet type=" + packet.getType +
           " theWorld=" + WorldDebug.describe(Minecraft.getMinecraft.theWorld)
       )
       packet.getType match {
@@ -100,7 +103,7 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
         case 3 =>
           val hostWorld = WorldContextRegistry.getClientWorld(
             new WorldAddress(
-              packet.getDimensionOverride,
+              packet.readInt,
               WorldContextRegistry.ROOT_NAMESPACE_KEY,
               WorldContextRegistry.ROOT_SUB_ID
             )
@@ -153,7 +156,7 @@ object MultipartCPH extends MultipartPH with IClientPacketHandler {
   def handleCompressedTileData(packet: PacketCustom, hostWorld: World) {
     var subId = packet.readInt
     while (subId != Int.MaxValue) {
-      val address = readWorldAddress(packet, subId)
+      val address = readWorldAddress(packet, hostWorld.provider.dimensionId, subId)
       WorldDebug.log(
         "  data entry host=" + address.hostDimensionId + " ns=" + address.namespaceKey + " sub=" + address.subId +
           " in " + WorldDebug.describe(hostWorld)
@@ -272,9 +275,7 @@ object MultipartSPH
               ) {
                 if (packet == null) {
                   packet = new PacketCustom(channel, 3).compress()
-                  packet.setDimensionOverride(
-                    WorldContextRegistry.addressOf(p.worldObj).hostDimensionId
-                  )
+                  packet.writeInt(WorldContextRegistry.addressOf(p.worldObj).hostDimensionId)
                 }
                 WorldDebug.log("      sending update pos=" + pos + " in " + WorldDebug.describe(world))
                 writeWorldRef(packet, world)
